@@ -168,3 +168,10 @@ offline_open_loop_eval_plots/
 # Generic model/data folders
 /models
 /data
+
+# G1 broccoli demo artifacts (local checkpoints / datasets)
+/gr00t-n17-g1-inspire-broccoli-tray-20k/
+/datasets/g1-inspire-pick-cube-lerobot/
+/demos/broccoli_sim/
+/demos/broccoli_alignment_summary.txt
+/Cosmos-Reason2-2B-full/

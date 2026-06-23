@@ -1,0 +1,902 @@
+diff --git a/robocasa/__init__.py b/robocasa/__init__.py
+index 22be631..82c6d75 100644
+--- a/robocasa/__init__.py
++++ b/robocasa/__init__.py
+@@ -34,6 +34,7 @@ from robocasa.environments.tabletop.tabletop_pnp import (
+     PnPFruitToPlate,
+     PnPFruitToPlateSplitA,
+     PnPFruitToPlateSplitB,
++    PnPBroccoliToTray,
+     PnPCylindricalToPlate,
+     PnPMilkPlateToPlateCotrain,
+     PnPAppleToPlateCotrain,
+diff --git a/robocasa/environments/tabletop/tabletop.py b/robocasa/environments/tabletop/tabletop.py
+index c32104c..aeba7f9 100644
+--- a/robocasa/environments/tabletop/tabletop.py
++++ b/robocasa/environments/tabletop/tabletop.py
+@@ -74,6 +74,8 @@ _ROBOT_POS_OFFSETS: dict[str, list[float]] = {
+     "GR1ArmsOnlyInspireHands": [0, 0, 0.97],
+     "GR1ArmsOnlyFourierHands": [0, 0, 0.97],
+     "GR1ArmsAndWaistFourierHands": [0, 0, 0.97],
++    "G1ArmsOnly": [0, 0, 0.94],
++    "G1ArmsOnlyInspireHands": [0, 0, 0.94],
+     "BDM1FloatingBody": [0, 0, 0.97],
+     "BDM1": [0, 0, 0.97],
+     "BDM1FixedLowerBody": [0, 0, 0.97],
+@@ -1172,6 +1174,20 @@ class Tabletop(ManipulationEnv, metaclass=TabletopEnvMeta):
+                 camera_attribs=dict(fovy="77"),
+                 parent_body="robot0_head_pitch",
+             )
++        else:
++            # Unitree G1: RealSense-style ego cam on torso (no head_pitch body)
++            torso_body = find_elements(
++                root=self.robots[0].robot_model.root,
++                tags="body",
++                attribs={"name": "robot0_torso_link"},
++            )
++            if torso_body is not None:
++                self._cam_configs["egoview"] = dict(
++                    pos=[0.07555294, 0.02579919, 0.49719054],
++                    quat=[0.67876761, 0.20864099, -0.20567003, -0.67338199],
++                    camera_attribs=dict(fovy="40"),
++                    parent_body="robot0_torso_link",
++                )
+ 
+         if self.randomize_cameras:
+             self._randomize_cameras()
+diff --git a/robocasa/environments/tabletop/tabletop_pnp.py b/robocasa/environments/tabletop/tabletop_pnp.py
+index f77d5c8..ffd685b 100644
+--- a/robocasa/environments/tabletop/tabletop_pnp.py
++++ b/robocasa/environments/tabletop/tabletop_pnp.py
+@@ -1845,6 +1845,35 @@ class PnPFruitToPlateSplitB(PnPFruitToPlate):
+         super().__init__(*args, **kwargs)
+ 
+ 
++class PnPBroccoliToTray(TabletopPnP):
++    """Broccoli on counter → tray (proxy for real-robot broccoli plush → red tray task)."""
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(
++            obj_groups="broccoli",
++            source_container=None,
++            target_container="tray",
++            source_container_size=(0.35, 0.35),
++            target_container_size=(0.45, 0.35),
++            use_distractors=False,
++            distractor_config=None,
++            handedness="right",
++            *args,
++            **kwargs,
++        )
++
++    def _get_obj_cfgs(self):
++        cfgs = super()._get_obj_cfgs()
++        for cfg in cfgs:
++            if cfg["name"] == "obj":
++                cfg["placement"]["pos"] = (0.55, -0.55)
++                cfg["placement"]["size"] = (0.25, 0.25)
++            elif cfg["name"] == "container":
++                cfg["placement"]["pos"] = (0.72, -0.28)
++                cfg["placement"]["size"] = (0.4, 0.32)
++        return cfgs
++
++
+ class PnPCylindricalToPlate(TabletopPnP):
+     """
+     Class for picking and placing cylindrical objects (bottled_drink, bottled_water, boxed_drink, can, milk) onto a plate.
+diff --git a/robocasa/models/robots/__init__.py b/robocasa/models/robots/__init__.py
+index f87a0cc..433b3d7 100644
+--- a/robocasa/models/robots/__init__.py
++++ b/robocasa/models/robots/__init__.py
+@@ -30,6 +30,25 @@ def unformat_gripper_space(gripper, formatted_action):
+     return action
+ 
+ 
++def format_gripper_space(gripper, compact_action):
++    """Expand 6-DoF Inspire/Fourier policy commands to full MuJoCo gripper qpos."""
++    compact_action = np.asarray(compact_action, dtype=float)
++    if isinstance(gripper, InspireLeftHand) or isinstance(gripper, InspireRightHand):
++        # Obs uses unformat(...)[::-1]; invert before writing sim targets.
++        compact_action = compact_action[::-1]
++        full = np.zeros(12, dtype=float)
++        full[[0, 2, 4, 6, 8, 11]] = compact_action
++        return full
++    if isinstance(gripper, FourierLeftHand) or isinstance(gripper, FourierRightHand):
++        compact_action = compact_action[::-1]
++        full = np.zeros(12, dtype=float)
++        full[[0, 1, 4, 6, 8, 10]] = compact_action
++        return full
++    if isinstance(gripper, PandaGripper):
++        return compact_action
++    raise TypeError(type(gripper))
++
++
+ def _reconstruct_latest_action_gr1_impl(robot, verbose=False):
+     action_dict = {}
+     cc = robot.composite_controller
+@@ -40,7 +59,6 @@ def _reconstruct_latest_action_gr1_impl(robot, verbose=False):
+             assert controller.input_type == "absolute"
+             act = controller.goal_qpos
+         elif isinstance(controller, SimpleGripController):
+-            assert not controller.use_action_scaling
+             act = unformat_gripper_space(cc.grippers[part_name], controller.goal_qvel)
+         else:
+             raise TypeError
+@@ -81,7 +99,7 @@ def reconstruct_latest_actions(env, actions=None, verbose=False):
+         pf = robot.robot_model.naming_prefix
+         robot_action = actions[cutoff : cutoff + robot.action_dim]
+         cutoff += robot.action_dim
+-        if "GR1" in robot.name:
++        if "GR1" in robot.name or robot.name.startswith("G1"):
+             action_dict.update(_reconstruct_latest_action_gr1_impl(robot))
+         elif "Panda" in robot.name:
+             action_dict.update(
+@@ -275,6 +293,16 @@ class GR1ArmsOnlyKeyConverter(RobotKeyConverter):
+         }
+ 
+ 
++class G1ArmsOnlyInspireKeyConverter(GR1ArmsOnlyKeyConverter):
++    """Unitree G1 + Inspire — same keys as GR1; expand 6-DoF hand cmds for MuJoCo."""
++
++    @classmethod
++    def unmap_action(cls, input_action):
++        out = GR1ArmsOnlyKeyConverter.unmap_action(input_action)
++        # Hand targets are applied via SimpleGripController (6-dim slice); keep compact.
++        return out
++
++
+ class GR1ArmsAndWaistKeyConverter(RobotKeyConverter):
+     @classmethod
+     def get_camera_config(cls):
+@@ -703,6 +731,10 @@ GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY = {
+     "GR1ArmsOnlyInspireHands": "gr1_arms_only_inspire_hands",
+     "GR1ArmsOnlyFourierHands": "gr1_arms_only_fourier_hands",
+ }
++GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY = {
++    "G1ArmsOnly": "g1_arms_only",
++    "G1ArmsOnlyInspireHands": "g1_arms_only_inspire_hands",
++}
+ GROOT_ROBOCASA_ENVS_GR1_ARMS_AND_WAIST = {
+     "GR1ArmsAndWaistFourierHands": "gr1_arms_waist_fourier_hands",
+ }
+@@ -723,6 +755,7 @@ GROOT_ROBOCASA_ENVS_BIMANUAL_HAND = {
+ }
+ GROOT_ROBOCASA_ENVS_ROBOTS = {
+     **GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY,
++    **GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY,
+     **GROOT_ROBOCASA_ENVS_GR1_ARMS_AND_WAIST,
+     **GROOT_ROBOCASA_ENVS_GR1_FIXED_LOWER_BODY,
+     **GROOT_ROBOCASA_ENVS_PANDA,
+@@ -732,6 +765,8 @@ GROOT_ROBOCASA_ENVS_ROBOTS = {
+ 
+ 
+ def make_key_converter(robots_name):
++    if robots_name in GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY:
++        return G1ArmsOnlyInspireKeyConverter
+     if robots_name in GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY:
+         return GR1ArmsOnlyKeyConverter
+     elif robots_name in GROOT_ROBOCASA_ENVS_GR1_ARMS_AND_WAIST:
+diff --git a/robocasa/models/robots/manipulators/__init__.py b/robocasa/models/robots/manipulators/__init__.py
+index 7334258..647851e 100644
+--- a/robocasa/models/robots/manipulators/__init__.py
++++ b/robocasa/models/robots/manipulators/__init__.py
+@@ -5,3 +5,7 @@ from .gr1_robot import (
+     GR1ArmsOnlyFourierHands,
+     GR1ArmsAndWaistFourierHands,
+ )
++from .g1_robot import (
++    G1ArmsOnly,
++    G1ArmsOnlyInspireHands,
++)
+diff --git a/robocasa/scripts/download_groot_assets.py b/robocasa/scripts/download_groot_assets.py
+index 0dd6385..51ccde9 100644
+--- a/robocasa/scripts/download_groot_assets.py
++++ b/robocasa/scripts/download_groot_assets.py
+@@ -12,8 +12,9 @@ from download_kitchen_assets import download_kitchen_assets as download
+ 
+ DEFAULT_ASSETS_VERSION = "1b018839a6da865dffecd3185fe054211bc71270"
+ REPO_ID = "nvidia/PhysicalAI-DigitalCousin-Assets"
+-API_URL = f"https://huggingface.co/api/datasets/{REPO_ID}"
+-SOURCE_URL = f"https://huggingface.co/datasets/{REPO_ID}"
++HF_BASE = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
++API_URL = f"{HF_BASE}/api/datasets/{REPO_ID}"
++SOURCE_URL = f"{HF_BASE}/datasets/{REPO_ID}"
+ 
+ 
+ class Registry(enum.Enum):
+diff --git a/robocasa/utils/cotrain_utils.py b/robocasa/utils/cotrain_utils.py
+index 8d0a57c..e806b57 100644
+--- a/robocasa/utils/cotrain_utils.py
++++ b/robocasa/utils/cotrain_utils.py
+@@ -1,6 +1,11 @@
+ """
+ Utility functions and constants for co-training with real robot.
+ """
++from robocasa.models.robots.manipulators.g1_robot import (
++    G1ArmsOnly,
++    G1ArmsOnlyInspireHands,
++    G1_INSPIRE_ARMS_ONLY_INITIAL_POSE,
++)
+ from robosuite.models.robots.manipulators.gr1_robot import GR1
+ 
+ # Initial pose configuration for co-training with real robot
+@@ -20,5 +25,7 @@ COTRAIN_REAL_MATCHED_ROBOT_INITIAL_POSE = {
+         "robot0_l_wrist_yaw": 0.2359135,
+         "robot0_l_wrist_roll": 0.26184522,
+         "robot0_l_wrist_pitch": 0.00830735,
+-    }
++    },
++    G1ArmsOnly: G1_INSPIRE_ARMS_ONLY_INITIAL_POSE,
++    G1ArmsOnlyInspireHands: G1_INSPIRE_ARMS_ONLY_INITIAL_POSE,
+ }
+diff --git a/robocasa/utils/gym_utils/gymnasium_basic.py b/robocasa/utils/gym_utils/gymnasium_basic.py
+index 91b1103..3364cd9 100644
+--- a/robocasa/utils/gym_utils/gymnasium_basic.py
++++ b/robocasa/utils/gym_utils/gymnasium_basic.py
+@@ -9,6 +9,7 @@ from gymnasium import spaces
+ from robocasa.environments.tabletop.tabletop import Tabletop
+ from robocasa.models.robots import (
+     GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY,
++    GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY,
+     GROOT_ROBOCASA_ENVS_GR1_ARMS_AND_WAIST,
+     GROOT_ROBOCASA_ENVS_GR1_FIXED_LOWER_BODY,
+     gather_robot_observations,
+@@ -25,6 +26,86 @@ ALLOWED_LANGUAGE_CHARSET = (
+ )
+ 
+ 
++def _widen_tabletop_joint_action_limits(controller_configs: dict) -> None:
++    """Absolute JOINT_POSITION goals are clipped to input_min/max — real G1 joints exceed ±1 rad."""
++
++    def _walk(part_cfg: dict) -> None:
++        if not isinstance(part_cfg, dict):
++            return
++        if (
++            part_cfg.get("type") == "JOINT_POSITION"
++            and part_cfg.get("input_type", "delta") == "absolute"
++        ):
++            part_cfg["input_max"] = 3.14159
++            part_cfg["input_min"] = -3.14159
++        gripper = part_cfg.get("gripper")
++        if isinstance(gripper, dict):
++            gripper["input_max"] = 1.0
++            gripper["input_min"] = 0.0
++            gripper["output_max"] = 1.0
++            gripper["output_min"] = -1.0
++            gripper["use_action_scaling"] = True
++        for v in part_cfg.values():
++            if isinstance(v, dict):
++                _walk(v)
++
++    _walk(controller_configs.get("body_parts", {}))
++
++
++def _patch_runtime_joint_limits(robots, arm_limit: float = np.pi) -> None:
++    """BASIC composite controller may ignore widened JSON — patch live arm controllers."""
++    from robosuite.controllers.parts.generic.joint_pos import JointPositionController
++    from robosuite.controllers.parts.gripper.simple_grip import SimpleGripController
++
++    for robot in robots:
++        for part_name, controller in robot.composite_controller.part_controllers.items():
++            if part_name in ("right", "left") and isinstance(
++                controller, JointPositionController
++            ):
++                if controller.input_type != "absolute":
++                    continue
++                n = controller.control_dim
++                controller.input_max = np.ones(n, dtype=float) * arm_limit
++                controller.input_min = np.ones(n, dtype=float) * (-arm_limit)
++                controller.action_scale = None
++            elif part_name.endswith("gripper") and isinstance(
++                controller, SimpleGripController
++            ):
++                n = controller.control_dim
++                # Policy hand actions are absolute in [0, 1]; map to full actuator span.
++                controller.use_action_scaling = True
++                controller.input_max = np.ones(n, dtype=float)
++                controller.input_min = np.zeros(n, dtype=float)
++                controller.output_max = np.ones(n, dtype=float)
++                controller.output_min = -np.ones(n, dtype=float)
++
++
++def _hide_inspire_collision_geoms(sim) -> None:
++    """Hide Inspire *_col geoms in the viewer; keep contact enabled for grasping."""
++    for i in range(sim.model.ngeom):
++        name = sim.model.geom(i).name
++        if "gripper" in name and name.endswith("_col"):
++            sim.model.geom_rgba[i] = np.array([0.0, 0.0, 0.0, 0.0], dtype=float)
++
++
++def _patch_g1_tabletop_sim(env, robots_name: str | None = None) -> None:
++    """Re-apply runtime fixes after robosuite hard-resets controllers on env.reset()."""
++    from robocasa.models.robots.manipulators.g1_robot import G1ArmsOnlyInspireHands
++
++    is_g1_inspire = env.robots and isinstance(
++        env.robots[0].robot_model, G1ArmsOnlyInspireHands
++    )
++    is_tabletop_arms = robots_name in (
++        GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY | GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY
++    )
++    if not is_tabletop_arms and not is_g1_inspire:
++        return
++    _patch_runtime_joint_limits(env.robots)
++    if is_g1_inspire:
++        for robot in env.robots:
++            _hide_inspire_collision_geoms(robot.sim)
++
++
+ def create_env_robosuite(
+     env_name,
+     # robosuite-related configs
+@@ -38,6 +119,8 @@ def create_env_robosuite(
+     camera_widths=128,
+     camera_heights=128,
+     enable_render=True,
++    show_window=False,
++    free_camera=False,
+     seed=None,
+     # robocasa-related configs
+     obj_instance_split=None,
+@@ -59,8 +142,15 @@ def create_env_robosuite(
+         camera_names=camera_names,
+         camera_widths=camera_widths,
+         camera_heights=camera_heights,
+-        has_renderer=False,
++        has_renderer=show_window,
+         has_offscreen_renderer=enable_render,
++        # Offscreen-only runs have no "frontview" camera; use None or robot0_frontview for GUI.
++        render_camera=(
++            None
++            if free_camera or not show_window
++            else "robot0_frontview"
++        ),
++        renderer="mjviewer" if show_window else "mjviewer",
+         ignore_done=True,
+         use_object_obs=True,
+         use_camera_obs=enable_render,
+@@ -83,6 +173,8 @@ class RoboCasaEnv(gym.Env):
+         camera_widths=None,
+         camera_heights=None,
+         enable_render=True,
++        show_window=False,
++        free_camera=False,
+         dump_rollout_dataset_dir=None,
+         **kwargs,  # Accept additional kwargs
+     ):
+@@ -99,18 +191,24 @@ class RoboCasaEnv(gym.Env):
+         if camera_heights is None:
+             camera_heights = default_camera_heights
+ 
++        controller_robot = robots_name.split("_")[0]
++        if robots_name in GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY:
++            # robosuite has default_gr1.json (joint position) but no default_g1.json yet.
++            controller_robot = "GR1ArmsOnlyInspireHands"
+         controller_configs = load_composite_controller_config(
+             controller=None,
+-            robot=robots_name.split("_")[0],
++            robot=controller_robot,
+         )
+         if (
+             robots_name in GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY
++            or robots_name in GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY
+             or robots_name in GROOT_ROBOCASA_ENVS_GR1_ARMS_AND_WAIST
+             or robots_name in GROOT_ROBOCASA_ENVS_GR1_FIXED_LOWER_BODY
+         ):
+             controller_configs["type"] = "BASIC"
+             controller_configs["composite_controller_specific_configs"] = {}
+             controller_configs["control_delta"] = False
++            _widen_tabletop_joint_action_limits(controller_configs)
+ 
+         self.env, self.env_kwargs = create_env_robosuite(
+             env_name=env_name,
+@@ -120,8 +218,19 @@ class RoboCasaEnv(gym.Env):
+             camera_widths=camera_widths,
+             camera_heights=camera_heights,
+             enable_render=enable_render,
++            show_window=show_window,
++            free_camera=free_camera,
+             **kwargs,  # Forward kwargs to create_env_robosuite
+         )
++        self._robots_name = robots_name
++        if (
++            robots_name in GROOT_ROBOCASA_ENVS_GR1_ARMS_ONLY
++            or robots_name in GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY
++        ):
++            _patch_runtime_joint_limits(self.env.robots)
++            if robots_name in GROOT_ROBOCASA_ENVS_G1_ARMS_ONLY:
++                for robot in self.env.robots:
++                    _hide_inspire_collision_geoms(robot.sim)
+ 
+         # TODO: the following info should be output by grootrobocasa
+         self.camera_names = camera_names
+@@ -213,6 +322,7 @@ class RoboCasaEnv(gym.Env):
+     def reset(self, seed=None, options=None):
+         np.random.seed(seed)
+         raw_obs = self.env.reset()
++        _patch_g1_tabletop_sim(self.env, getattr(self, "_robots_name", None))
+         # return obs
+         obs = self.get_basic_observation(raw_obs)
+ 
+diff --git a/robocasa/utils/gym_utils/gymnasium_groot.py b/robocasa/utils/gym_utils/gymnasium_groot.py
+index 07c5892..e22cb89 100644
+--- a/robocasa/utils/gym_utils/gymnasium_groot.py
++++ b/robocasa/utils/gym_utils/gymnasium_groot.py
+@@ -8,6 +8,7 @@ from gymnasium.envs.registration import register
+ 
+ from robocasa.models.robots import GROOT_ROBOCASA_ENVS_ROBOTS
+ from robocasa.models.robots.manipulators.gr1_robot import GR1ArmsOnly, GR1ArmsAndWaist
++from robocasa.models.robots.manipulators.g1_robot import G1ArmsOnly
+ from .gymnasium_basic import (
+     REGISTERED_ENVS,
+     RoboCasaEnv,
+@@ -34,7 +35,7 @@ class GrootRoboCasaEnv(RoboCasaEnv):
+                 ] = spaces.Box(
+                     low=0, high=255, shape=(*FINAL_IMAGE_RESOLUTION, 3), dtype=np.uint8
+                 )
+-        if isinstance(self.env.robots[0].robot_model, GR1ArmsOnly):
++        if isinstance(self.env.robots[0].robot_model, (GR1ArmsOnly, G1ArmsOnly)):
+             self.observation_space["annotation.human.coarse_action"] = spaces.Text(
+                 max_length=256, charset=ALLOWED_LANGUAGE_CHARSET
+             )
+@@ -105,7 +106,7 @@ class GrootRoboCasaEnv(RoboCasaEnv):
+                 ] = GrootRoboCasaEnv.process_img_cotrain(
+                     raw_obs[camera_name + "_image"]
+                 )
+-        if isinstance(self.env.robots[0].robot_model, GR1ArmsOnly):
++        if isinstance(self.env.robots[0].robot_model, (GR1ArmsOnly, G1ArmsOnly)):
+             obs[
+                 "annotation.human.coarse_action"
+             ] = f"locked_waist: {raw_obs['language']}"
+diff --git a/robocasa/models/robots/manipulators/g1_robot.py b/robocasa/models/robots/manipulators/g1_robot.py
+new file mode 100644
+index 0000000..6ea007a
+--- /dev/null
++++ b/robocasa/models/robots/manipulators/g1_robot.py
+@@ -0,0 +1,447 @@
++"""Unitree G1 humanoid for RoboCasa tabletop sim (real G1 MJCF meshes)."""
++
++import os
++import struct
++from pathlib import Path
++
++import numpy as np
++from robosuite.models.robots.manipulators.legged_manipulator_model import (
++    LeggedManipulatorModel,
++)
++from robosuite.robots import register_robot_class
++from robosuite.utils.mjcf_utils import xml_path_completion
++
++import robocasa.models
++
++# Real G1 STL meshes: external_dependencies/robocasa-gr1-tabletop-tasks/.../unitree_g1/meshes/
++# Install via: bash scripts/setup_unitree_g1_meshes.sh
++_G1_MESH_PROBE = ("pelvis.STL", "left_hip_pitch_link.STL", "torso_link_rev_1_0.STL")
++
++
++def _is_valid_mesh(path: Path) -> bool:
++    if not path.is_file() or path.stat().st_size < 1000:
++        return False
++    data = path.read_bytes()
++    if data.startswith(b"version https://git-lfs"):
++        return False
++    if data.startswith(b"solid"):
++        return len(data) > 1000
++    if len(data) < 84:
++        return False
++    nfaces = struct.unpack("<I", data[80:84])[0]
++    return 1 <= nfaces <= 200000
++
++
++def _unitree_g1_assets_root() -> str:
++    """Return assets root whose unitree_g1/meshes are real binary STL (not LFS stubs)."""
++    root = Path(robocasa.models.assets_root)
++    mesh_dir = root / "robots/unitree_g1/meshes"
++    if all(_is_valid_mesh(mesh_dir / name) for name in _G1_MESH_PROBE):
++        return str(root)
++    raise FileNotFoundError(
++        "Unitree G1 STL meshes are missing or Git LFS stubs. Run once:\n"
++        "  bash scripts/setup_unitree_g1_meshes.sh"
++    )
++
++
++# Broccoli NEW_EMBODIMENT training mean arm pose (Unitree G1 joint names).
++G1_INSPIRE_ARMS_ONLY_INITIAL_POSE = {
++    "robot0_left_shoulder_pitch_joint": 0.08660741150379181,
++    "robot0_left_shoulder_roll_joint": 0.02089236117899418,
++    "robot0_left_shoulder_yaw_joint": 0.15955762565135956,
++    "robot0_left_elbow_joint": -0.018175873905420303,
++    "robot0_left_wrist_roll_joint": 0.44999146461486816,
++    "robot0_left_wrist_pitch_joint": -0.6667932868003845,
++    "robot0_left_wrist_yaw_joint": 0.4433221220970154,
++    "robot0_right_shoulder_pitch_joint": -0.6897040009498596,
++    "robot0_right_shoulder_roll_joint": -0.3176637887954712,
++    "robot0_right_shoulder_yaw_joint": 0.45040619373321533,
++    "robot0_right_elbow_joint": 0.8975369334220886,
++    "robot0_right_wrist_roll_joint": -0.744781494140625,
++    "robot0_right_wrist_pitch_joint": -0.45235496759414673,
++    "robot0_right_wrist_yaw_joint": -0.2078075408935547,
++}
++
++# _ref_joint_pos_indexes on G1ArmsOnly: left (0-6) then right (7-13).
++G1_INSPIRE_ARMS_ONLY_INIT_QPOS = np.array(
++    [
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_shoulder_pitch_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_shoulder_roll_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_shoulder_yaw_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_elbow_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_wrist_roll_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_wrist_pitch_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_left_wrist_yaw_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_shoulder_pitch_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_shoulder_roll_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_shoulder_yaw_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_elbow_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_wrist_roll_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_wrist_pitch_joint"],
++        G1_INSPIRE_ARMS_ONLY_INITIAL_POSE["robot0_right_wrist_yaw_joint"],
++    ],
++    dtype=float,
++)
++
++
++@register_robot_class("LeggedRobot")
++class G1(LeggedManipulatorModel):
++    """Unitree G1 mobile manipulator."""
++
++    arms = ["right", "left"]
++
++    def __init__(self, idn: int = 0):
++        super().__init__(
++            xml_path_completion(
++                "robots/unitree_g1/g1_29dof_rev_1_0.xml",
++                root=_unitree_g1_assets_root(),
++            ),
++            idn=idn,
++        )
++        self._fix_unitree_mesh_asset_paths()
++        self._strip_unitree_standalone_scene()
++        self._add_bimanual_center_sites()
++        self._fix_motor_ctrlrange()
++
++    def _fix_motor_ctrlrange(self) -> None:
++        """Unitree MJCF motors omit ctrlrange; MuJoCo compiles them as [0, 0] (no torque)."""
++        joint_frc: dict[str, str] = {}
++        for joint in self.worldbody.findall(".//joint"):
++            name = joint.get("name")
++            if name and joint.get("actuatorfrcrange"):
++                joint_frc[name] = joint.get("actuatorfrcrange")
++
++        for motor in self.actuator.findall(".//motor"):
++            motor.set("ctrllimited", "true")
++            if motor.get("ctrlrange") is not None:
++                continue
++            joint_name = motor.get("joint", "")
++            raw = joint_frc.get(joint_name, "-200 200")
++            # GR1 tabletop uses wide motor limits; scale up so joint-position PD can track.
++            try:
++                lo, hi = (float(x) for x in raw.split())
++                span = max(abs(lo), abs(hi), 200.0)
++                motor.set("ctrlrange", f"-{span:g} {span:g}")
++            except ValueError:
++                motor.set("ctrlrange", "-200 200")
++
++    def _fix_unitree_mesh_asset_paths(self) -> None:
++        # unitree_ros MJCF uses <compiler meshdir="meshes"/>; robosuite resolves file= to xml_dir only.
++        mesh_dir = os.path.join(self.folder, "meshes")
++        for node in self.asset.findall("./*[@file]"):
++            node.set("file", os.path.abspath(os.path.join(mesh_dir, os.path.basename(node.get("file")))))
++
++    def _strip_unitree_standalone_scene(self) -> None:
++        """Drop floor/light/skybox from unitree_ros MJCF (robosuite provides the scene)."""
++        for tag in ("statistic", "visual"):
++            for elem in list(self.root.findall(tag)):
++                self.root.remove(elem)
++        for tex in list(self.asset.findall("texture")):
++            if tex.get("type") == "skybox" or tex.get("name") == "groundplane":
++                self.asset.remove(tex)
++        for mat in list(self.asset.findall("material")):
++            if mat.get("name") == "groundplane":
++                self.asset.remove(mat)
++        for geom in list(self.worldbody.findall("geom")):
++            if geom.get("name") == "floor":
++                self.worldbody.remove(geom)
++        for light in list(self.worldbody.findall("light")):
++            self.worldbody.remove(light)
++        for attr in ("_contact_geoms", "_visual_geoms"):
++            geoms = getattr(self, attr, None)
++            if geoms is not None:
++                setattr(self, attr, [g for g in geoms if g != "floor"])
++
++    def _zero_pelvis_standalone_offset(self) -> None:
++        """unitree_ros MJCF lifts pelvis to z=0.793 for floor standing; tabletop mounts explicitly."""
++        for body in self.worldbody.findall("body"):
++            name = body.get("name", "")
++            if name == "pelvis" or name.endswith("_pelvis"):
++                body.set("pos", "0 0 0")
++                break
++        self._base_offset = np.array([0.0, 0.0, 0.0])
++
++    def _hide_legs_for_tabletop(self) -> None:
++        """Hide fixed leg meshes in tabletop arms-only mode (torso is placed at counter height)."""
++        for body in self.worldbody.findall(".//body"):
++            bname = body.get("name", "")
++            if not any(p in bname for p in ("hip", "knee", "ankle")):
++                continue
++            for geom in body.findall("geom"):
++                if geom.get("contype") != "0":
++                    geom.set("contype", "0")
++                    geom.set("conaffinity", "0")
++                geom.set("rgba", "0.2 0.2 0.2 0")
++
++
++    def _add_bimanual_center_sites(self) -> None:
++        """Match GR1 bimanual site names expected by robosuite composite controllers."""
++        from robosuite.utils.mjcf_utils import new_site
++
++        for side in ("right", "left"):
++            wrist = f"{side}_wrist_yaw_link"
++            for body in self.worldbody.findall(".//body"):
++                bname = body.get("name", "")
++                if bname == wrist or bname.endswith(f"_{wrist}"):
++                    site_name = f"{side}_center"
++                    body.append(
++                        new_site(
++                            name=f"{self.naming_prefix}{site_name}",
++                            pos=(0, 0, 0),
++                            size=(0.01,),
++                            rgba=(1, 0.3, 0.3, 1),
++                            group=2,
++                        )
++                    )
++                    if site_name not in self._sites:
++                        self._sites.append(site_name)
++                    break
++
++    def update_joints(self):
++        for joint in self.all_joints:
++            if "waist" in joint:
++                self.torso_joints.append(joint)
++            elif "base" in joint:
++                self.base_joints.append(joint)
++            elif "knee" in joint or "hip" in joint or "ankle" in joint:
++                self.legs_joints.append(joint)
++
++        for joint in self.all_joints:
++            if (
++                joint not in self._base_joints
++                and joint not in self._torso_joints
++                and joint not in self._head_joints
++                and joint not in self._legs_joints
++            ):
++                self._arms_joints.append(joint)
++
++        self._arms_joints = [joint for joint in self._arms_joints if "right" in joint] + [
++            joint for joint in self._arms_joints if "left" in joint
++        ]
++
++    def update_actuators(self):
++        for actuator in self.all_actuators:
++            if "waist" in actuator:
++                self.torso_actuators.append(actuator)
++            elif "base" in actuator:
++                self.base_actuators.append(actuator)
++            elif "knee" in actuator or "hip" in actuator or "ankle" in actuator:
++                self.legs_actuators.append(actuator)
++
++        for actuator in self.all_actuators:
++            if (
++                actuator not in self._base_actuators
++                and actuator not in self._torso_actuators
++                and actuator not in self._head_actuators
++                and actuator not in self._legs_actuators
++            ):
++                self._arms_actuators.append(actuator)
++
++        self._arms_actuators = [
++            actuator for actuator in self._arms_actuators if "right" in actuator
++        ] + [actuator for actuator in self._arms_actuators if "left" in actuator]
++
++    @property
++    def default_base(self):
++        return "NoActuationBase"
++
++    @property
++    def default_gripper(self):
++        return {"right": "G1ThreeFingerRightHand", "left": "G1ThreeFingerLeftHand"}
++
++    @property
++    def init_qpos(self):
++        default_dof_angles = {
++            "left_hip_pitch_joint": -0.1,
++            "left_hip_roll_joint": 0.0,
++            "left_hip_yaw_joint": 0.0,
++            "left_knee_joint": 0.3,
++            "left_ankle_pitch_joint": -0.2,
++            "left_ankle_roll_joint": 0.0,
++            "right_hip_pitch_joint": -0.1,
++            "right_hip_roll_joint": 0.0,
++            "right_hip_yaw_joint": 0.0,
++            "right_knee_joint": 0.3,
++            "right_ankle_pitch_joint": -0.2,
++            "right_ankle_roll_joint": 0.0,
++            "waist_yaw_joint": 0.0,
++            "waist_roll_joint": 0.0,
++            "waist_pitch_joint": 0.0,
++            "left_shoulder_pitch_joint": 0.0,
++            "left_shoulder_roll_joint": 0.0,
++            "left_shoulder_yaw_joint": 0.0,
++            "left_elbow_joint": 0.0,
++            "left_wrist_roll_joint": 0.0,
++            "left_wrist_pitch_joint": 0.0,
++            "left_wrist_yaw_joint": 0.0,
++            "right_shoulder_pitch_joint": 0.0,
++            "right_shoulder_roll_joint": 0.0,
++            "right_shoulder_yaw_joint": 0.0,
++            "right_elbow_joint": 0.0,
++            "right_wrist_roll_joint": 0.0,
++            "right_wrist_pitch_joint": 0.0,
++            "right_wrist_yaw_joint": 0.0,
++        }
++
++        joints = self.worldbody.findall(".//joint")
++        joints = [joint for joint in joints if joint.get("name").startswith("robot")]
++        init_qpos = np.array([0.0] * len(joints))
++        for joint_id, joint in enumerate(joints):
++            key = joint.get("name")[joint.get("name").find("_") + 1 :]
++            init_qpos[joint_id] = default_dof_angles.get(key, 0.0)
++        return init_qpos
++
++    @property
++    def base_xpos_offset(self):
++        return {
++            "bins": (-0.30, -0.1, 0.95),
++            "empty": (-0.29, 0, 0.95),
++            "table": lambda table_length: (-0.15 - table_length / 2, 0, 0.95),
++        }
++
++    @property
++    def top_offset(self):
++        return np.array((0, 0, 1.0))
++
++    @property
++    def _horizontal_radius(self):
++        return 0.5
++
++    @property
++    def arm_type(self):
++        return "bimanual"
++
++    @property
++    def _eef_name(self):
++        # Unitree g1_29dof MJCF mounts hands on wrist yaw links (no GR1-style *_eef bodies).
++        return {"right": "right_wrist_yaw_link", "left": "left_wrist_yaw_link"}
++
++    @property
++    def torso_body(self):
++        return ["torso_link"]
++
++
++@register_robot_class("LeggedRobot")
++class G1ArmsOnly(G1):
++    def __init__(self, idn: int = 0):
++        super().__init__(idn=idn)
++        self._zero_pelvis_standalone_offset()
++        self._hide_legs_for_tabletop()
++        self._remove_joint_actuation("knee")
++        self._remove_joint_actuation("hip")
++        self._remove_joint_actuation("ankle")
++        self._remove_joint_actuation("waist")
++        self._remove_free_joint()
++        self._remove_joint_type_free()
++
++    @property
++    def bottom_offset(self):
++        # Full G1 bottom_offset (~0.82 m) is for feet-on-floor; tabletop mounts torso at z≈0.97.
++        return np.array([0.0, 0.0, 0.0])
++
++    @property
++    def init_qpos(self):
++        return G1_INSPIRE_ARMS_ONLY_INIT_QPOS.copy()
++
++    def _remove_joint_type_free(self):
++        # unitree_ros MJCF uses <joint type="free">, not <freejoint/>.
++        from robosuite.utils.mjcf_utils import find_parent
++
++        removed: list[str] = []
++        for joint in list(self.worldbody.findall(".//joint")):
++            if joint.get("type") == "free":
++                name = joint.get("name")
++                find_parent(self.worldbody, joint).remove(joint)
++                if name:
++                    removed.append(name)
++        if removed:
++            prefix = self.naming_prefix
++            drop = {
++                (n[len(prefix) :] if n.startswith(prefix) else n) for n in removed
++            }
++            self._joints = [j for j in self._joints if j not in drop]
++
++
++@register_robot_class("LeggedRobot")
++class G1ArmsOnlyInspireHands(G1ArmsOnly):
++    def __init__(self, idn: int = 0):
++        self._inspire_eef_mounted = False
++        super().__init__(idn=idn)
++        self._strip_native_rubber_hands()
++        self._add_inspire_eef_frames()
++        self._inspire_eef_mounted = True
++        from robosuite.utils.mjcf_utils import find_elements, string_to_array
++
++        for arm in ("right", "left"):
++            hand_element = find_elements(
++                root=self.root,
++                tags="body",
++                attribs={"name": self.eef_name[arm]},
++                return_first=True,
++            )
++            if hand_element is not None:
++                self.hand_rotation_offset[arm] = string_to_array(
++                    hand_element.get("quat", "1 0 0 0")
++                )[[1, 2, 3, 0]]
++
++    @property
++    def default_gripper(self):
++        return {"right": "InspireRightHand", "left": "InspireLeftHand"}
++
++    @property
++    def _eef_name(self):
++        if not getattr(self, "_inspire_eef_mounted", False):
++            return super()._eef_name
++        return {"right": "right_eef", "left": "left_eef"}
++
++    def _strip_native_rubber_hands(self) -> None:
++        """Remove built-in Unitree rubber-hand meshes (Inspire DFX56 mounts at the wrist)."""
++        from robosuite.utils.mjcf_utils import find_parent
++
++        removed_names: list[str] = []
++        prefix = self.naming_prefix
++        for geom in list(self.worldbody.findall(".//geom")):
++            mesh = geom.get("mesh", "")
++            if "rubber_hand" not in mesh:
++                continue
++            name = geom.get("name")
++            find_parent(self.worldbody, geom).remove(geom)
++            if not name:
++                continue
++            if name.startswith(prefix):
++                name = name[len(prefix) :]
++            removed_names.append(name)
++        if not removed_names:
++            return
++        drop = set(removed_names)
++        for key in ("visual_geoms", "contact_geoms"):
++            elems = self._elements.get(key)
++            if elems:
++                self._elements[key] = [e for e in elems if e.get("name") not in drop]
++        self._visual_geoms = [g for g in self._visual_geoms if g not in drop]
++        self._contact_geoms = [g for g in self._contact_geoms if g not in drop]
++
++    def _add_inspire_eef_frames(self) -> None:
++        """Mount Inspire hands on EEF frames (matches GR1 / real-robot wrist offset)."""
++        from robosuite.utils.mjcf_utils import new_body
++
++        for side in ("right", "left"):
++            wrist = f"{side}_wrist_yaw_link"
++            eef = f"{side}_eef"
++            for body in self.worldbody.findall(".//body"):
++                bname = body.get("name", "")
++                if bname not in (wrist, f"{self.naming_prefix}{wrist}"):
++                    continue
++                if any(
++                    child.get("name", "").endswith(eef)
++                    for child in body.findall("body")
++                ):
++                    break
++                body.append(
++                    new_body(
++                        name=f"{self.naming_prefix}{eef}",
++                        pos="0.06 0 -0.03",
++                        quat="0.5 0.5 -0.5 -0.5",
++                    )
++                )
++                break
