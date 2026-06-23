@@ -24,7 +24,7 @@ bash examples/g1-sonic-lafan/run_demo.sh --flow3
 
 **Prerequisites:** `~/GR00T-WholeBodyControl`, TensorRT, `cyclonedds.xml`, N1.7 `.venv`
 
-Details: [G1_SONIC_PIPELINE.md](G1_SONIC_PIPELINE.md)
+See [G1_SONIC_PIPELINE.md](G1_SONIC_PIPELINE.md) for architecture and troubleshooting.
 
 ## Files
 
