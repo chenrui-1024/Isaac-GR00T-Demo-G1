@@ -16,7 +16,8 @@
 ## Quick start
 
 ```bash
-bash examples/g1-sonic-lafan/run_demo.sh
+bash examples/g1-sonic-lafan/run_demo.sh              # stable run prompts (default)
+bash examples/g1-sonic-lafan/run_demo.sh --circle     # all prompts (includes unstable fight)
 bash examples/g1-sonic-lafan/run_demo.sh --prompt run3
 bash examples/g1-sonic-lafan/run_demo.sh --flow3
 ```

@@ -3,7 +3,8 @@
 # GR00T → SONIC → G1  — One-command demo (all prompts + MuJoCo overlay)
 # ============================================================================
 # Usage:
-#   bash examples/g1-sonic-lafan/run_demo.sh                  # circle prompts
+#   bash examples/g1-sonic-lafan/run_demo.sh                  # stable run prompts (default)
+#   bash examples/g1-sonic-lafan/run_demo.sh --circle         # all prompts (includes fight)
 #   bash examples/g1-sonic-lafan/run_demo.sh --stable         # only stable run prompts
 #   bash examples/g1-sonic-lafan/run_demo.sh --prompt run3    # single prompt
 #   bash examples/g1-sonic-lafan/run_demo.sh --benchmark 12   # benchmark all, 12s each
@@ -21,7 +22,7 @@ DISPLAY="${DISPLAY:-:1}"
 export GR00T_SONIC_MODEL="${GR00T_SONIC_MODEL:-$REPO_ROOT/GR00T-N1.7-G1-SONIC-LAFAN}"
 export PYTHONPATH="$DEMO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-MODE="circle"
+MODE="stable"
 PROMPT_KEY=""
 INTERVAL=15
 BENCHMARK=""
@@ -127,36 +128,54 @@ PY
   return 1
 }
 
-wait_for_cpp_healthy() {
-  echo -n "  Verifying C++ control loop"
-  for i in $(seq 1 20); do
+cpp_log_has_fatal_error() {
+  grep -q "Safety check failed\|Lost LowState\|Program exiting normally" /tmp/pipeline_cpp.log 2>/dev/null
+}
+
+wait_for_cpp_init_done() {
+  echo -n "  Waiting for C++ Init Done"
+  for _ in $(seq 1 90); do
     sleep 2
     if ! kill -0 "$CPP_PID" 2>/dev/null; then
       echo " ✗ crashed"
-      tail -25 /tmp/pipeline_cpp.log | strings
+      strings /tmp/pipeline_cpp.log | tail -30
       return 1
     fi
-    if grep -q "Safety check failed\|Lost LowState" /tmp/pipeline_cpp.log 2>/dev/null; then
+    if cpp_log_has_fatal_error; then
       echo " ✗ safety fail"
-      tail -25 /tmp/pipeline_cpp.log | strings
+      strings /tmp/pipeline_cpp.log | tail -30
       return 1
     fi
-    if grep -q "transitioning to CONTROL state\|Streamed motion: control started" /tmp/pipeline_cpp.log 2>/dev/null; then
-      echo " ✓ control active"
+    if grep -q "Init Done" /tmp/pipeline_cpp.log 2>/dev/null; then
+      sleep 2
+      if ! kill -0 "$CPP_PID" 2>/dev/null || cpp_log_has_fatal_error; then
+        echo " ✗ died after Init Done"
+        strings /tmp/pipeline_cpp.log | tail -30
+        return 1
+      fi
+      echo " ✓"
       return 0
     fi
-    if ss -tlnp 2>/dev/null | grep -q ":5557"; then
-      echo -n "."
-    fi
+    echo -n "."
   done
-  # Port up and no crash = ok even if control not started yet (bridge will send start)
-  if kill -0 "$CPP_PID" 2>/dev/null && ss -tlnp 2>/dev/null | grep -q ":5557"; then
-    echo " ✓ (port 5557 up)"
-    return 0
-  fi
-  echo " ✗ unhealthy"
-  tail -25 /tmp/pipeline_cpp.log | strings
+  echo " ✗ timeout (TensorRT load can take 1–2 min on first run)"
+  strings /tmp/pipeline_cpp.log | tail -30
   return 1
+}
+
+start_cpp_wbc() {
+  export TensorRT_ROOT="$HOME/TensorRT-10.13.3.9"
+  export LD_LIBRARY_PATH="$TensorRT_ROOT/lib:${LD_LIBRARY_PATH:-}"
+  cd "$WBC_DIR/gear_sonic_deploy"
+  rm -f /tmp/pipeline_cpp.log
+  env CYCLONEDDS_URI="$DDS_URI" \
+    ./target/release/g1_deploy_onnx_ref lo policy/release/model_decoder.onnx reference/example/ \
+    --obs-config policy/release/observation_config.yaml \
+    --encoder-file policy/release/model_encoder.onnx \
+    --planner-file planner/target_vel/V2/planner_sonic.onnx \
+    --input-type zmq_manager --output-type all --zmq-host localhost --disable-crc-check \
+    > /tmp/pipeline_cpp.log 2>&1 &
+  CPP_PID=$!
 }
 
 # --- Step 1: MuJoCo Sim ---
@@ -168,7 +187,7 @@ env CYCLONEDDS_URI="$DDS_URI" DISPLAY="$DISPLAY" \
   > /tmp/pipeline_sim.log 2>&1 &
 SIM_PID=$!
 
-for i in $(seq 1 20); do
+for i in $(seq 1 25); do
   sleep 1
   kill -0 "$SIM_PID" 2>/dev/null || { tail -10 /tmp/pipeline_sim.log; exit 1; }
 done
@@ -177,27 +196,25 @@ echo "  ✓ Sim PID=$SIM_PID"
 
 # --- Step 2: C++ SONIC WBC ---
 echo "[2/3] C++ SONIC WBC..."
-export TensorRT_ROOT="$HOME/TensorRT-10.13.3.9"
-export LD_LIBRARY_PATH="$TensorRT_ROOT/lib:${LD_LIBRARY_PATH:-}"
-cd "$WBC_DIR/gear_sonic_deploy"
-( sleep 3; printf '\n' ) | env CYCLONEDDS_URI="$DDS_URI" \
-  ./target/release/g1_deploy_onnx_ref lo policy/release/model_decoder.onnx reference/example/ \
-  --obs-config policy/release/observation_config.yaml \
-  --encoder-file policy/release/model_encoder.onnx \
-  --planner-file planner/target_vel/V2/planner_sonic.onnx \
-  --input-type zmq_manager --output-type all --zmq-host localhost --disable-crc-check \
-  > /tmp/pipeline_cpp.log 2>&1 &
-CPP_PID=$!
-
-for i in $(seq 1 40); do
-  sleep 3
-  kill -0 "$CPP_PID" 2>/dev/null || { tail -20 /tmp/pipeline_cpp.log; exit 1; }
-  if ss -tlnp 2>/dev/null | grep -q ":5557"; then
-    echo "  ✓ C++ port ready (${i}x3s) PID=$CPP_PID"
+CPP_READY=0
+for attempt in 1 2; do
+  wait_for_lowstate || exit 1
+  start_cpp_wbc
+  if wait_for_cpp_init_done; then
+    CPP_READY=1
+    echo "  ✓ C++ WBC PID=$CPP_PID"
     break
   fi
+  kill "$CPP_PID" 2>/dev/null || true
+  wait "$CPP_PID" 2>/dev/null || true
+  if [[ "$attempt" -eq 2 ]]; then
+    echo "  ✗ C++ WBC failed after 2 attempts — check /tmp/pipeline_cpp.log"
+    exit 1
+  fi
+  echo "  ↻ Retrying C++ WBC (DDS LowState resync)..."
+  sleep 3
 done
-wait_for_cpp_healthy || exit 1
+[[ "$CPP_READY" -eq 1 ]] || exit 1
 
 # --- Step 3: GR00T Bridge ---
 echo "[3/3] GR00T bridge (${MODE})..."

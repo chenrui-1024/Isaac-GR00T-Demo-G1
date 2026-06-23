@@ -452,8 +452,8 @@ HF_HUB_OFFLINE=1 python gr00t_sonic_prompt_test.py
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
-| Robot falls immediately | C++ WBC not running | Check `pgrep -af g1_deploy_onnx` — restart `run_demo.sh` |
-| `Lost LowState` / `Safety check failed` | C++ started before sim ready | Use `run_demo.sh` (waits for DDS); or restart C++ after sim |
+| Robot falls immediately | C++ WBC not running (check log for `Lost LowState`) | Re-run `run_demo.sh` — it waits for `Init Done` and retries once; check `pgrep -af g1_deploy_onnx` |
+| `Lost LowState` / `Safety check failed` | C++ lost DDS sync during TensorRT load | Script re-verifies `rt/lowstate` and retries C++ once; ensure MuJoCo sim is running (`/tmp/pipeline_sim.log`) |
 | No port 5557 | C++ crashed or not started | Check `/tmp/pipeline_cpp.log` |
 | Planner timeout | `planner=True` by mistake | Bridge must use `planner=False` (default) |
 | Base / pelvis locked | Elastic band enabled | `--no-enable-elastic-band` |
