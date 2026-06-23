@@ -4,13 +4,22 @@ Closed-loop MuJoCo sim for the CloudWalk **GR00T-N1.6-G1-PnPAppleToPlate** check
 
 **Model:** [cloudwalk-research/GR00T-N1.6-G1-PnPAppleToPlate](https://huggingface.co/cloudwalk-research/GR00T-N1.6-G1-PnPAppleToPlate)
 
+## Downloads
+
+| Item | Size | How |
+|------|------|-----|
+| GR00T N1.6 VLA | **9.2 GB** | `run_baseline.sh --download` |
+| WBC + meshes + objects | ~0.5 GB | `run_baseline.sh --setup` |
+
+**~15–25 GB** disk total. No Cosmos or N1.7 needed.
+
 ## Quick start
 
 ```bash
 # One-time setup (N1.6 worktree + WBC sim venv + G1 meshes)
 bash examples/g1-apple-sim/run_baseline.sh --setup
 
-# Download ~9 GB checkpoint
+# Download ~9.2 GB VLA checkpoint
 bash examples/g1-apple-sim/run_baseline.sh --download
 
 # Headless smoke test (3 episodes)
